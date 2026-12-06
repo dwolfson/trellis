@@ -5,7 +5,7 @@
 > the same perspective (plan §5a, design §4.1).
 
 **Target:** trellis
-**Checkout:** `/Users/dwolfson/localGit/egeria-v6/trellis`
+**Checkout:** a local clone of `odpi/egeria-trellis` (pass it to validate.py with `--root`)
 **Perspective:** logical
 **Vocabulary:** SolutionComponentType (design doc §3.1, 13 closed values)
 **Written by:** dwolfson

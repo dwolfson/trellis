@@ -326,7 +326,7 @@ def test_the_real_egeria_checkout_yields_dependencies(tmp_path):
     import os
     from pathlib import Path
 
-    # Was a single hardcoded /Users/dwolfson path, so this check could only
+    # Was a single hardcoded home-directory path, so this check could only
     # ever run on one machine — everywhere else it skipped, which reads as a
     # pass. Same env-override-then-sibling idiom the egeria-advisor path
     # resolvers use: EGERIA_CHECKOUT wins, else a sibling of the repo root

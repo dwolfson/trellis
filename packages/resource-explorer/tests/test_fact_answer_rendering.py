@@ -60,7 +60,7 @@ def _answer_expression(html: str) -> str:
 # The three functions above (`_factProseKeys`, `_factAnswerText`,
 # `_renderEnvelopeMarkdown`, `_summariseFactValue`) were extracted from
 # index.html by brace-matching and run under
-# /Users/dwolfson/.nvm/versions/node/v18.16.1/bin/node against the real
+# Node v18.16.1 against the real
 # response of:
 #
 #     GET http://127.0.0.1:8810/api/analyses/facts/egeria_git/answer\

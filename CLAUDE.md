@@ -115,7 +115,7 @@ name. `uv sync` run from a package directory is the other one people hit.
 **3. Worktrees are not currently a usable isolation mechanism here — know why before relying on
 one.**
 
-Every Claude session on this machine runs with `cwd: /Users/dwolfson`, which is not a git
+Every Claude session on this machine runs with its `cwd` set to the user's home directory, which is not a git
 repository. Sessions reach into this repo by absolute path, so they have no per-session repo
 context and cannot take a worktree of it. That is why concurrent sessions all land in the same
 checkout: not carelessness, but the absence of any mechanism that would separate them.

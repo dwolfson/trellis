@@ -5,7 +5,7 @@
 > Valid component types: `docs/architecture-recovery-design.md` §3.1 (13 values).
 
 **Target:** egeria
-**Checkout:** `/Users/dwolfson/localGit/egeria-v6/egeria`
+**Checkout:** a local clone of `odpi/egeria` (pass it to validate.py with `--root`)
 **Written by:** <name>
 **Written at:** <YYYY-MM-DD>
 

@@ -4,7 +4,7 @@
 > Scored **per perspective** (plan §5a, design §4.1).
 
 **Target:** egeria-workspaces
-**Checkout:** `/Users/dwolfson/localGit/egeria-v6/egeria-workspaces-fs`
+**Checkout:** a local clone of `odpi/egeria-workspaces` (pass it to validate.py with `--root`)
 **Perspective:** deployment
 **Vocabulary:** SoftwareCapability subtypes (Area 0) — *not* SolutionComponentType (design §4.2)
 **Written by:** dwolfson

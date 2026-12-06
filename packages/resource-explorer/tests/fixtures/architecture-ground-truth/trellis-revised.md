@@ -6,7 +6,7 @@
 > part, since it answers the next twenty cases rather than these three.
 
 **Target:** trellis
-**Checkout:** `/Users/dwolfson/localGit/egeria-v6/trellis`
+**Checkout:** a local clone of `odpi/egeria-trellis` (pass it to validate.py with `--root`)
 **Perspective:** logical
 **Revises:** `trellis.md` (pre-registered 2026-08-20)
 **Written by:** dwolfson (decisions), assistant (transcription and the measurement below)

@@ -13,7 +13,7 @@
   needs the owner's word. Installing it ALSO approves a standing automated Prefect write: at every
   worker start (login, KeepAlive restart, kickstart), once its tree's `resource-explorer prefect`
   has the commands, the wrapper deploys re-survey-step-<commit> and prunes per-commit deployments
-  beyond the newest 3, never one in use, printing each name it deletes (Architect ruling 2026-11-13). The paths below are laz's; replace them for another Mac. Install (or
+  beyond the newest 3, never one in use, printing each name it deletes (Architect ruling 2026-11-13). The paths below are placeholders: replace YOUR_USER with your macOS user name and the checkout path with your trellis checkout before installing. Install (or
   re-install), from a checkout holding this directory:
 
     cp packages/resource-explorer/scripts/launchd/re-prefect-worker.sh ~/.re-gate/re-prefect-worker.sh
@@ -48,18 +48,18 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>/Users/dwolfson/.re-gate/re-prefect-worker.sh</string>
+    <string>/Users/YOUR_USER/.re-gate/re-prefect-worker.sh</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/Users/dwolfson/localGit/egeria-v6/trellis/.claude/worktrees/wt-relgraph</string>
+  <string>/Users/YOUR_USER/path/to/trellis</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>RE_TREE</key>
-    <string>/Users/dwolfson/localGit/egeria-v6/trellis/.claude/worktrees/wt-relgraph</string>
+    <string>/Users/YOUR_USER/path/to/trellis</string>
     <key>RE_DOTENV</key>
-    <string>/Users/dwolfson/localGit/egeria-v6/trellis/packages/resource-explorer/.env</string>
+    <string>/Users/YOUR_USER/path/to/trellis/packages/resource-explorer/.env</string>
     <key>RE_RUNTIME_ENV</key>
-    <string>/Users/dwolfson/.re-gate/re-runtime-env.sh</string>
+    <string>/Users/YOUR_USER/.re-gate/re-runtime-env.sh</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>PREFECT_API_URL</key>
@@ -77,8 +77,8 @@
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>StandardOutPath</key>
-  <string>/Users/dwolfson/.re-gate/re-prefect-worker-launchd.log</string>
+  <string>/Users/YOUR_USER/.re-gate/re-prefect-worker-launchd.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/dwolfson/.re-gate/re-prefect-worker-launchd.log</string>
+  <string>/Users/YOUR_USER/.re-gate/re-prefect-worker-launchd.log</string>
 </dict>
 </plist>

@@ -3,7 +3,7 @@
 
 set -e  # Exit on error
 
-PROJECT_DIR="/home/dwolfson/localGit/egeria-v6/egeria-advisor"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"  # the egeria-advisor package, one level above this script
 
 echo "=========================================="
 echo "Syncing with GitHub Repository"

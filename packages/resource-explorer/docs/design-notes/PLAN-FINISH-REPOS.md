@@ -33,7 +33,7 @@ so it survives. Four are created and sitting on `origin/main`:
 
 1. **A session works in one worktree and never in the main checkout.** Reach it
    by absolute path — `git -C <path>` and edits under `<path>/…`. Sessions run
-   from `/Users/dwolfson`, so nothing else changes about how they operate.
+   from the user's home directory, so nothing else changes about how they operate.
 2. **The main checkout stays on `main` and serves the running app** (port 8810).
    Nobody commits there. It is currently on
    `re/restore-unbuilt-stages-defect-doc`; **it should go back to `main` once

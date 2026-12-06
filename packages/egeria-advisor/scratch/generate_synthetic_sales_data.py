@@ -21,7 +21,9 @@ def generate_data():
     uk_reps = [f"UK_REP_{i:02d}" for i in range(1, 5)]
     
     # Output file paths
-    uk_csv_path = "/Users/dwolfson/localGit/egeria-v6/egeria-workspaces-fs/coco-workbooks/5. sales-forecast-consolidation/uk_sales_forecast.csv"
+    # Set UK_SALES_FORECAST_CSV to write it into an egeria-workspaces checkout
+    # (coco-workbooks/5. sales-forecast-consolidation/uk_sales_forecast.csv).
+    uk_csv_path = os.environ.get("UK_SALES_FORECAST_CSV", "uk_sales_forecast.csv")
     os.makedirs(os.path.dirname(uk_csv_path), exist_ok=True)
     
     # Connect to PostgreSQL

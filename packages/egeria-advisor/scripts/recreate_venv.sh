@@ -3,7 +3,7 @@
 
 set -e  # Exit on error
 
-PROJECT_DIR="/home/dwolfson/localGit/egeria-v6/egeria-advisor"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"  # the egeria-advisor package, one level above this script
 VENV_DIR="$PROJECT_DIR/.venv"
 
 echo "=========================================="
