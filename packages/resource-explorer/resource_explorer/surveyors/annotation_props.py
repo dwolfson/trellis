@@ -121,6 +121,66 @@ EGERIA_PROPERTIES_CLASSES = {
 }
 
 
+#: odpi/egeria #9500 (b66fa79c): Egeria's AnnotationHandler reuses an existing annotation instead of creating one when
+#: it describes the same element and has the same type, the same annotationType and the same annotationSubject
+#: (`annotationMatches`, AnnotationHandler.java lines 838-858). The new properties are merged over the old ones, and
+#: of several matches the oldest is kept and the others are deleted (lines 602-660). A null subject matches a null
+#: subject, so before this every finding of one type on one element was one finding to Egeria: two data-class matches
+#: on two columns of one file were merged into one, and a second survey wrote into the first survey's annotations.
+ANNOTATION_SUBJECT_KEY = "annotationSubject"
+
+#: The subject is the annotation's own qualifiedName: one annotation per finding per survey, as before #9500. The
+#: qualifiedName already names the finding (`annotation_qualified_name`: the check and its item, such as a column) and
+#: the survey (the run's time in the prefix), and `assert_unique_qualified_names` refuses a publish in which two would
+#: share one. So no two findings of one publish share a subject, a later survey never writes into an earlier one,
+#: and a replay of the same publish reuses what it wrote the first time.
+SUBJECT_PER_REPORT = "per_report"
+
+#: One rule per annotation type (tests/test_annotation_subject.py fails on a type with none). Every type keeps its
+#: findings per survey: RE's read-back looks annotations up by the run's own qualifiedNames, and its history views
+#: compare surveys, so neither may be merged across surveys. A type whose findings should be updated in place by a
+#: re-survey would need a rule whose subject leaves the run out; none has one yet.
+SUBJECT_RULES: dict[AnnotationType, str] = {
+    AnnotationType.RESOURCE_MEASURE:         SUBJECT_PER_REPORT,
+    AnnotationType.CLASSIFICATION:           SUBJECT_PER_REPORT,
+    AnnotationType.QUALITY_SCORE:            SUBJECT_PER_REPORT,
+    AnnotationType.DATA_CLASS:               SUBJECT_PER_REPORT,
+    AnnotationType.REQUEST_FOR_ACTION:       SUBJECT_PER_REPORT,
+    AnnotationType.SCHEMA_ANALYSIS:          SUBJECT_PER_REPORT,
+    AnnotationType.RELATIONSHIP:             SUBJECT_PER_REPORT,
+    AnnotationType.RESOURCE_PHYSICAL_STATUS: SUBJECT_PER_REPORT,
+    AnnotationType.DATA_GRAIN:               SUBJECT_PER_REPORT,
+    AnnotationType.FINGERPRINT:              SUBJECT_PER_REPORT,
+    AnnotationType.RESOURCE_PROFILE:         SUBJECT_PER_REPORT,
+    AnnotationType.RESOURCE_PROFILE_LOG:     SUBJECT_PER_REPORT,
+}
+
+
+def annotation_subject(ann, qualified_name: str) -> str:
+    """The annotationSubject for one annotation, by its type's rule in SUBJECT_RULES.
+
+    A type with no rule gets SUBJECT_PER_REPORT, the rule that never merges two findings: a missing entry is caught by
+    the test, never by a merged finding in Egeria.
+    """
+    rule = SUBJECT_RULES.get(ann.annotation_type, SUBJECT_PER_REPORT)
+    if rule == SUBJECT_PER_REPORT:
+        return qualified_name
+    raise ValueError(f"unknown annotation subject rule {rule!r} for {ann.annotation_type}")
+
+
+def ensure_annotation_subject(body: dict) -> dict:
+    """An annotation body enqueued before it carried a subject, given one for the drain.
+
+    The outbox replays the body built at enqueue time, so a row queued before this change has no annotationSubject
+    and would be merged by #9500. It gets the per-report subject, its own qualifiedName, which is what it would have
+    been built with now. Any other body is returned unchanged.
+    """
+    props = body.get("properties") if isinstance(body, dict) else None
+    if not isinstance(props, dict) or props.get(ANNOTATION_SUBJECT_KEY) or not props.get("qualifiedName"):
+        return body
+    return {**body, "properties": {**props, ANNOTATION_SUBJECT_KEY: props["qualifiedName"]}}
+
+
 #: The key, inside a ClassificationAnnotation's `properties`, that holds every classification it proposes (a JSON
 #: list, first = `classificationName`) when it proposes more than one. Read back by egeria_reader.
 CANDIDATES_KEY = "candidateClassifications"
@@ -198,6 +258,7 @@ def build_annotation_props(ann, qualified_name: str) -> dict:
         "class": egeria_class,
         "qualifiedName": qualified_name,
         "annotationType": _annotation_type_name(ann, atype),
+        ANNOTATION_SUBJECT_KEY: annotation_subject(ann, qualified_name),
         "summary": ann.summary,
         "analysisStep": ann.analysis_step,
         "confidence": ann.confidence,
@@ -426,7 +487,38 @@ def create_annotation_in_egeria(discovery, body: dict):
     pyegeria cannot send it (it validates the body as a NewElementRequestBody and would drop the key, or refuse the
     class), so the key is left out and the body sent as a NewElementRequestBody, with a warning: Egeria then takes
     the resource the report describes as the described element, as it did before #9499.
+
+    An Egeria without #9500 has no annotationSubject. In strict mode (6.4-SNAPSHOT) it refuses the whole annotation
+    for it (OPEN-METADATA-400-028), so a refusal with that id, of a body that carries a subject, is sent once more
+    without the subject. That Egeria does not reuse annotations, so the subject is not needed there. A second refusal
+    is raised as it stands. On an Egeria with #9500 the subject is declared, so it cannot be the cause.
     """
+    try:
+        return _create_annotation_once(discovery, body)
+    except Exception as exc:
+        if not _refused_for_subject(exc, body):
+            raise
+        log.warning("This Egeria refused annotationSubject (no odpi/egeria #9500); annotation %s is sent without it",
+                    (body.get("properties") or {}).get("qualifiedName", "?"))
+        props = {k: v for k, v in body["properties"].items() if k != ANNOTATION_SUBJECT_KEY}
+        return _create_annotation_once(discovery, {**body, "properties": props})
+
+
+#: Egeria's message id for a property its properties class does not declare (strict mode, 6.4-SNAPSHOT).
+UNDECLARED_PROPERTY_MESSAGE_ID = "OPEN-METADATA-400-028"
+
+
+def _refused_for_subject(exc: BaseException, body: dict) -> bool:
+    """Whether a failed create may have been refused for its annotationSubject (see create_annotation_in_egeria)."""
+    props = body.get("properties") if isinstance(body, dict) else None
+    if not isinstance(props, dict) or ANNOTATION_SUBJECT_KEY not in props:
+        return False
+    from resource_explorer.egeria_absence import egeria_error_detail
+
+    return UNDECLARED_PROPERTY_MESSAGE_ID in f"{egeria_error_detail(exc)} {exc}"
+
+
+def _create_annotation_once(discovery, body: dict):
     described = body.get(DESCRIBED_ELEMENT_KEY) if isinstance(body, dict) else None
     if not described:
         return discovery.create_annotation(body=body)
@@ -561,6 +653,7 @@ def publish_annotations(
     assert_unique_qualified_names(qualified_name_prefix, annotations)
 
     guids: list[str | None] = []
+    returned: dict[str, int] = {}  # GUID -> the index that created it in this publish
     for i, ann in enumerate(annotations):
         if i in skip:
             guids.append(None)
@@ -583,6 +676,7 @@ def publish_annotations(
         if existing_guid:
             log.debug("Annotation %s already exists (GUID %s) — not re-creating",
                       qualified_name, existing_guid)
+            returned.setdefault(existing_guid, i)
             guids.append(existing_guid)
             continue
 
@@ -615,6 +709,14 @@ def publish_annotations(
             guids.append(None)
             continue
 
+        if guid in returned:
+            # Egeria #9500 reused an annotation this publish already wrote, so the two findings are one element now.
+            # It is counted once: the caller's count of what landed is what Egeria holds, not the creates that answered.
+            log.warning("Annotation %d (%s, %s) was merged by Egeria into annotation %d (GUID %s); counted once",
+                        i, ann.annotation_type.value, qualified_name, returned[guid], guid)
+            guids.append(None)
+            continue
+        returned[guid] = i
         guids.append(guid)
     return guids
 

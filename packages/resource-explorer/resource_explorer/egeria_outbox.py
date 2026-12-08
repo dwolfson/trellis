@@ -518,6 +518,11 @@ def _refresh_adopted_annotation(clients: "OutboxClients", guid: str, row: dict) 
     want_asof, have_asof = want_rp.get("as_of"), have_rp.get("as_of")
     if want_rp == have_rp:
         return False
+    # The subject was set when the annotation was created and never changes; leaving it out of the merge update keeps
+    # an Egeria without odpi/egeria #9500, which refuses the property in strict mode, able to take the update.
+    from resource_explorer.surveyors.annotation_props import ANNOTATION_SUBJECT_KEY
+
+    props.pop(ANNOTATION_SUBJECT_KEY, None)
     discovery.update_annotation(guid, {"class": "UpdateElementRequestBody", "mergeUpdate": True,
                                        "properties": props})
     log.info("Outbox row %s: %s updated (newer contributor list, as_of %s -> %s)",
@@ -527,12 +532,14 @@ def _refresh_adopted_annotation(clients: "OutboxClients", guid: str, row: dict) 
 
 def _create_annotation(clients: "OutboxClients", payload: dict) -> str:
     # A ClassificationAnnotation enqueued before 2026-10-15 carries its proposal in a field Egeria drops;
-    # it is sent in Egeria's own fields instead (annotation_props.upgrade_classification_payload).
+    # it is sent in Egeria's own fields instead (annotation_props.upgrade_classification_payload). One enqueued before
+    # annotations carried a subject is given one, so Egeria #9500 does not merge it (ensure_annotation_subject).
     from resource_explorer.surveyors.annotation_props import (
-        create_annotation_in_egeria, upgrade_classification_payload,
+        create_annotation_in_egeria, ensure_annotation_subject, upgrade_classification_payload,
     )
 
-    return _guid_of(create_annotation_in_egeria(clients.require("discovery"), upgrade_classification_payload(payload)))
+    body = ensure_annotation_subject(upgrade_classification_payload(payload))
+    return _guid_of(create_annotation_in_egeria(clients.require("discovery"), body))
 
 
 def _create_collection_membership(clients: "OutboxClients", payload: dict) -> str:
