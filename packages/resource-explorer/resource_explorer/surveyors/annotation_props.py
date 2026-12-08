@@ -129,12 +129,51 @@ EGERIA_PROPERTIES_CLASSES = {
 #: on two columns of one file were merged into one, and a second survey wrote into the first survey's annotations.
 ANNOTATION_SUBJECT_KEY = "annotationSubject"
 
-#: The subject is the annotation's own qualifiedName: one annotation per finding per survey, as before #9500. The
-#: qualifiedName already names the finding (`annotation_qualified_name`: the check and its item, such as a column) and
-#: the survey (the run's time in the prefix), and `assert_unique_qualified_names` refuses a publish in which two would
-#: share one. So no two findings of one publish share a subject, a later survey never writes into an earlier one,
-#: and a replay of the same publish reuses what it wrote the first time.
+#: The subject is short: "item @ run" (project owner, 2026-12-08), both taken from the annotation's own qualifiedName
+#: (`subject_from_qualified_name`). The item is the finding, `annotation_qualified_name`'s check and item key (such as
+#: a column); the run is the survey's time, with its kind when it has one ("class_match::<time>"). One annotation per
+#: finding per survey, as before #9500: `assert_unique_qualified_names` refuses a publish in which two names would be
+#: the same, and every name of one publish shares its prefix, so no two findings of one publish share a subject; the
+#: run keeps a later survey out of an earlier one's annotations; a replay of the same publish reuses what it wrote.
+#: The resource is left out (it is the element the annotation describes, which Egeria matches on already).
 SUBJECT_PER_REPORT = "per_report"
+
+#: Between the item and the run in a subject.
+SUBJECT_RUN_SEPARATOR = " @ "
+
+#: The resource kinds whose qualifiedNames name them after "Annotation::"; a repository's and open data's do not.
+_NAMED_KINDS = ("PostgreSQL", "FileSystem")
+
+
+def _is_run_time(segment: str) -> bool:
+    from datetime import datetime
+
+    try:
+        datetime.fromisoformat(segment)
+    except ValueError:
+        return False
+    return "T" in segment
+
+
+def subject_from_qualified_name(qualified_name: str) -> str:
+    """"item @ run" from one of RE's annotation qualifiedNames; the name itself when it is not in RE's shape.
+
+    RE's names are `Annotation::[PostgreSQL::|FileSystem::]{slug}::{run}::{item}`, where the run is the survey's time,
+    or a kind of run and its time (`class_match::{time}`, `fingerprints::{time}`), and the item is everything after it
+    (`annotation_qualified_name`). A name in any other shape keeps its whole name as subject, which is still unique.
+    """
+    parts = (qualified_name or "").split("::")
+    if len(parts) < 4 or parts[0] != "Annotation":
+        return qualified_name
+    rest = parts[3:] if parts[1] in _NAMED_KINDS else parts[2:]
+    if len(rest) >= 2 and _is_run_time(rest[0]):
+        run, item = rest[0], rest[1:]
+    elif len(rest) >= 3 and _is_run_time(rest[1]):
+        run, item = f"{rest[0]}::{rest[1]}", rest[2:]
+    else:
+        return qualified_name
+    item_text = "::".join(item)
+    return f"{item_text}{SUBJECT_RUN_SEPARATOR}{run}" if item_text else qualified_name
 
 #: One rule per annotation type (tests/test_annotation_subject.py fails on a type with none). Every type keeps its
 #: findings per survey: RE's read-back looks annotations up by the run's own qualifiedNames, and its history views
@@ -164,7 +203,7 @@ def annotation_subject(ann, qualified_name: str) -> str:
     """
     rule = SUBJECT_RULES.get(ann.annotation_type, SUBJECT_PER_REPORT)
     if rule == SUBJECT_PER_REPORT:
-        return qualified_name
+        return subject_from_qualified_name(qualified_name)
     raise ValueError(f"unknown annotation subject rule {rule!r} for {ann.annotation_type}")
 
 
@@ -172,13 +211,52 @@ def ensure_annotation_subject(body: dict) -> dict:
     """An annotation body enqueued before it carried a subject, given one for the drain.
 
     The outbox replays the body built at enqueue time, so a row queued before this change has no annotationSubject
-    and would be merged by #9500. It gets the per-report subject, its own qualifiedName, which is what it would have
-    been built with now. Any other body is returned unchanged.
+    and would be merged by #9500. It gets the per-report subject from its own qualifiedName, which is what it would
+    have been built with now. Any other body is returned unchanged.
     """
     props = body.get("properties") if isinstance(body, dict) else None
     if not isinstance(props, dict) or props.get(ANNOTATION_SUBJECT_KEY) or not props.get("qualifiedName"):
         return body
-    return {**body, "properties": {**props, ANNOTATION_SUBJECT_KEY: props["qualifiedName"]}}
+    return {**body, "properties": {**props, ANNOTATION_SUBJECT_KEY: subject_from_qualified_name(props["qualifiedName"])}}
+
+
+def annotation_version(discovery, guid: str) -> int | None:
+    """The version Egeria holds for one annotation, read back by GUID; None when it cannot be read or told.
+
+    Egeria's answer to a create is a GUID, whether #9500 created the annotation or reused an older one and merged
+    the new finding over it (DataDiscoveryRESTServices drops AnnotationHandler's `created` flag). A created one is
+    version 1; a reused one has been updated, so it is later. Used to count what a publish created."""
+    try:
+        raw = discovery.get_annotation_by_guid(guid, output_format="JSON", graph_query_depth=0)
+    except Exception as exc:  # noqa: BLE001 -- unknown, said as unknown
+        log.warning("Could not read annotation %s back to see whether Egeria created it: %s", guid, exc)
+        return None
+    if isinstance(raw, list):
+        raw = raw[0] if len(raw) == 1 else None
+    if not isinstance(raw, dict):
+        return None
+    versions = raw.get("versions")
+    if not isinstance(versions, dict):
+        versions = (raw.get("elementHeader") or {}).get("versions") if isinstance(raw.get("elementHeader"), dict) else None
+    version = (versions or {}).get("version") if isinstance(versions, dict) else None
+    if isinstance(version, bool) or not isinstance(version, int):
+        return None
+    return version
+
+
+#: What a version read-back says about one create (`created_or_merged`).
+CREATED = "created"
+MERGED = "merged"
+UNCHECKED = "unchecked"
+
+
+def created_or_merged(discovery, guid: str) -> str:
+    """CREATED when Egeria holds the annotation at version 1, MERGED when later (#9500 reused an existing annotation
+    and merged this finding over it), UNCHECKED when the version could not be read."""
+    version = annotation_version(discovery, guid)
+    if version is None:
+        return UNCHECKED
+    return CREATED if version == 1 else MERGED
 
 
 #: The key, inside a ClassificationAnnotation's `properties`, that holds every classification it proposes (a JSON
@@ -596,8 +674,15 @@ def publish_annotations(
     qualified_name_prefix: str,
     *,
     skip: frozenset[int] | set[int] = frozenset(),
+    outcome: dict | None = None,
 ) -> list[str | None]:
     """Create one Annotation element per item in `annotations`, idempotently.
+
+    `outcome`, when given, is filled with what Egeria did with the creates: `created`, `merged` and `unchecked`, each
+    a list of indices. A create is read back by GUID (`created_or_merged`): version 1 is created now; a later version
+    means #9500 merged this finding into an annotation that was already there, from this publish or an earlier one.
+    A merge into an earlier publish's annotation keeps its GUID (the element holds this finding now); a merge into
+    one this publish wrote is None, counted once.
 
     `skip`: indices NOT to create (None in their place, nothing looked up). The profile publish reshape passes the
     value-profile measures it re-links to an existing annotation instead; the list is passed whole so every other
@@ -654,6 +739,9 @@ def publish_annotations(
 
     guids: list[str | None] = []
     returned: dict[str, int] = {}  # GUID -> the index that created it in this publish
+    counted = outcome if outcome is not None else {}
+    for key in (CREATED, MERGED, UNCHECKED):
+        counted.setdefault(key, [])
     for i, ann in enumerate(annotations):
         if i in skip:
             guids.append(None)
@@ -714,8 +802,15 @@ def publish_annotations(
             # It is counted once: the caller's count of what landed is what Egeria holds, not the creates that answered.
             log.warning("Annotation %d (%s, %s) was merged by Egeria into annotation %d (GUID %s); counted once",
                         i, ann.annotation_type.value, qualified_name, returned[guid], guid)
+            counted[MERGED].append(i)
             guids.append(None)
             continue
+        state = created_or_merged(discovery, guid)
+        counted[state].append(i)
+        if state == MERGED:
+            log.warning("Annotation %d (%s, %s) was merged by Egeria into an annotation that was already there (GUID "
+                        "%s, read back at a later version than a new one): an older finding there is overwritten",
+                        i, ann.annotation_type.value, qualified_name, guid)
         returned[guid] = i
         guids.append(guid)
     return guids

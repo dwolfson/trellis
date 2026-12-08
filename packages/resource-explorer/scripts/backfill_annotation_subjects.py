@@ -1,4 +1,10 @@
-"""Give RE's annotations that have no annotationSubject their own qualifiedName as subject, once, in place.
+"""Give RE's annotations that have no annotationSubject the subject RE gives a new one ("item @ run"), once, in place.
+
+**Run this first.** On an Egeria with odpi/egeria #9500, run it (a dry run, then `--apply`) BEFORE any Resource
+Explorer that sends annotationSubject publishes to that Egeria: a scheduled survey, a person's publish, or an outbox
+drain. A new annotation with a subject adopts one older annotation without a subject and merges over it, so every
+publish before this has run overwrites older findings. The safe order is to run this script from the new code while
+the running Resource Explorer is still the old one, then update the running one.
 
 odpi/egeria #9500 (b66fa79c) reuses annotations. When a new annotation has a subject and nothing matches it exactly,
 Egeria adopts the oldest annotation of the same type and annotationType on the same element that has NO subject, and
@@ -7,8 +13,9 @@ annotation now (annotation_props.SUBJECT_RULES), but everything it published bef
 history, each new annotation would overwrite one older finding. Once each older annotation has a subject of its own,
 nothing new matches it and it is left alone. The project owner said yes to this step (2026-12-08).
 
-**The subject written is the one RE gives a new annotation:** its own qualifiedName (SUBJECT_PER_REPORT). That name
-is already unique, so no two annotations get the same subject and none becomes a match for another.
+**The subject written is the one RE gives a new annotation:** "item @ run", taken from its own qualifiedName
+(annotation_props.subject_from_qualified_name). Within one survey run the item is unique, and the run is in the
+subject, so no two annotations of one resource get the same subject and none becomes a match for another.
 
 **Which annotations:** every annotation Egeria finds by the qualifiedName prefix `Annotation::` whose name is one
 of RE's. Egeria's own surveys use the same prefix ("Annotation::<type>::<element name>::<guid>",
@@ -28,6 +35,11 @@ write counts only when the read-back shows the subject and the same numbers.
 **An Egeria without #9500** refuses the property (OPEN-METADATA-400-028). The first refusal with that id stops the
 batch, whichever property it names: without #9500 there is nothing to protect, and with it the refusal is something
 else that needs reading before anything more is written.
+
+**Egeria's own annotations are never written**, but the dry run counts the ones at risk: RE publishes some results
+under Egeria's own folder- and file-survey names (SHARED_WITH_EGERIA), with the same types. An Egeria survey from
+before #9500 wrote those without a subject (a #9500 survey sets one, the path name), so a new RE finding of the same
+type and name on the same element would adopt one. They are listed as `egeria_native_at_risk`.
 
 Idempotent: an annotation that has a subject is skipped, so a re-run after a partial apply continues. One failure
 does not stop the batch (apart from the refusal above); failures are listed and the exit code is 1. Every planned
@@ -52,6 +64,7 @@ from resource_explorer.surveyors.annotation_props import (
     ANNOTATION_SUBJECT_KEY,
     EGERIA_PROPERTIES_CLASSES,
     UNDECLARED_PROPERTY_MESSAGE_ID,
+    subject_from_qualified_name,
 )
 
 RE_PREFIX = "Annotation::"
@@ -64,6 +77,16 @@ HAS_SUBJECT = "has_subject"               # already has a subject: never changed
 UNKNOWN_TYPE = "unknown_type"             # a type RE does not publish: reported, not written
 PRIVATE_OWNER = "private_owner"           # in a private investigation: only its owner writes there
 REPORTED = (UNKNOWN_TYPE, PRIVATE_OWNER)
+
+#: Egeria's own survey annotationTypes (SurveyFolderAnnotationType, SurveyFileAnnotationType at odpi/egeria b66fa79c)
+#: that RE also publishes under the same name: surveyors/file_type_profile.py (repositories), filesystem/
+#: folder_survey_annotations.py and the content fingerprint (filesystem/egeria_filesystem_surveyor.py). "Derive Schema
+#: From Data" is only read from Egeria's own CSV survey (filesystem/file_profiles.py), never published, so it is not here.
+SHARED_WITH_EGERIA = frozenset({
+    "Capture File Counts", "Profile File Extensions", "Profile File Types", "Profile Asset Types",
+    "Profile File Names to External Log", "Profile Deployed Implementation Types", "Missing File Reference Data",
+    "Inaccessible files", "Content Fingerprint",
+})
 
 
 @dataclass
@@ -129,9 +152,24 @@ def element_from(raw) -> Element | None:
                    subject=props.get(ANNOTATION_SUBJECT_KEY) or "", numbers=numbers, entities=entities)
 
 
+def native_at_risk(raw) -> dict | None:
+    """One of Egeria's own annotations that a new RE finding could adopt: not in RE's shape, no subject, and an
+    annotationType RE also publishes. None for anything else."""
+    if not isinstance(raw, dict):
+        return None
+    header = raw.get("elementHeader") or {}
+    props = raw.get("properties") or {}
+    qn = props.get("qualifiedName") or ""
+    if (not header.get("guid") or re_entities(qn) or props.get(ANNOTATION_SUBJECT_KEY)
+            or props.get("annotationType") not in SHARED_WITH_EGERIA):
+        return None
+    return {"guid": header["guid"], "qualifiedName": qn, "annotationType": props.get("annotationType"),
+            "type": ((header.get("type") or {}).get("typeName")) or ""}
+
+
 # ── reading Egeria ───────────────────────────────────────────────────────────
 
-def _enumerate_once(discovery, page_size: int) -> dict[str, Element]:
+def _enumerate_once(discovery, page_size: int, native: dict | None = None) -> dict[str, Element]:
     """One full unordered pass over the annotation search (no sequencing_order: see the classification backfill).
     Raises when a page cannot be read."""
     found: dict[str, Element] = {}
@@ -154,17 +192,20 @@ def _enumerate_once(discovery, page_size: int) -> dict[str, Element]:
             el = element_from(raw)
             if el is not None:
                 found[el.guid] = el
+            elif native is not None and (risk := native_at_risk(raw)) is not None:
+                native[risk["guid"]] = risk
         if len(page) < page_size:
             break
         start += page_size
     return found
 
 
-def enumerate_annotations(discovery, page_size: int = 200, warn=None) -> list[Element]:
+def enumerate_annotations(discovery, page_size: int = 200, warn=None, native: dict | None = None) -> list[Element]:
     """Every RE annotation in Egeria: two full passes, the union of both (unordered paging is not guaranteed
-    stable). Raises when a page cannot be read: a partial enumeration must not pass for a complete one."""
-    first = _enumerate_once(discovery, page_size)
-    second = _enumerate_once(discovery, page_size)
+    stable). Raises when a page cannot be read: a partial enumeration must not pass for a complete one. `native`,
+    when given, collects Egeria's own annotations at risk (native_at_risk), by GUID."""
+    first = _enumerate_once(discovery, page_size, native)
+    second = _enumerate_once(discovery, page_size, native)
     if set(first) != set(second) and warn is not None:
         warn(f"WARNING: the two enumeration passes disagree: pass 1 found {len(first)}, pass 2 found "
              f"{len(second)}; using the union ({len(set(first) | set(second))})")
@@ -180,7 +221,7 @@ def read_element(discovery, guid: str) -> Element | None:
 def update_body(element: Element) -> dict:
     """The exact body sent: the subject, and every number the element holds so none is reset."""
     props = {"class": PROPERTIES_CLASS_OF_TYPE[element.type_name], **element.numbers,
-             ANNOTATION_SUBJECT_KEY: element.qualified_name}
+             ANNOTATION_SUBJECT_KEY: subject_from_qualified_name(element.qualified_name)}
     return {"class": "UpdateElementRequestBody", "mergeUpdate": True, "properties": props}
 
 
@@ -245,7 +286,7 @@ def apply_plan(discovery, plan: list[PlanItem], log, limit: int | None = None) -
             if back is None:
                 raise RuntimeError("read-back found no RE annotation at this guid")
             wrong = {k: back.numbers.get(k) for k in fresh.numbers if back.numbers.get(k) != fresh.numbers[k]}
-            if back.subject != el.qualified_name:
+            if back.subject != subject_from_qualified_name(el.qualified_name):
                 wrong[ANNOTATION_SUBJECT_KEY] = back.subject
             if wrong:
                 raise RuntimeError(f"read-back differs from the plan: {wrong}")
@@ -263,7 +304,7 @@ def apply_plan(discovery, plan: list[PlanItem], log, limit: int | None = None) -
 
 # ── reporting ────────────────────────────────────────────────────────────────
 
-def print_report(plan: list[PlanItem], out=print, samples: int = 5) -> None:
+def print_report(plan: list[PlanItem], out=print, samples: int = 5, native: list[dict] | None = None) -> None:
     out(f"=== RE annotations in Egeria (qualifiedName prefix {RE_PREFIX}, RE's shape): {len(plan)} ===")
     out("\nby outcome:")
     for k, n in sorted(Counter(i.outcome for i in plan).items(), key=lambda kv: (-kv[1], kv[0])):
@@ -274,12 +315,16 @@ def print_report(plan: list[PlanItem], out=print, samples: int = 5) -> None:
     stamps = [i for i in plan if i.outcome == STAMP]
     out(f"\nsamples ({min(samples, len(stamps))} of {len(stamps)} to stamp):")
     for i in stamps[:samples]:
-        out(f"  {i.element.guid}  {i.element.qualified_name}")
+        out(f"  {i.element.guid}  {i.element.qualified_name}  ->  {subject_from_qualified_name(i.element.qualified_name)}")
     reported = [i for i in plan if i.outcome in REPORTED]
     if reported:
         out(f"\nreported, not written ({len(reported)}):")
         for i in reported:
             out(f"  {i.outcome:14s} {i.element.guid}  {i.element.qualified_name}  {i.reason}")
+    if native is not None:
+        out(f"\negeria_native_at_risk (Egeria's own, no subject, a name RE also publishes; never written): {len(native)}")
+        for k, n in sorted(Counter((r["type"], r["annotationType"]) for r in native).items()):
+            out(f"  {n:6d}  {k[0]}  {k[1]!r}")
 
 
 def default_log_path() -> Path:
@@ -301,12 +346,15 @@ def run(discovery, registry, *, apply: bool, log_path: Path, out=print, page_siz
     """Enumerate, plan, report, and (with apply) write. Returns the exit code."""
     from resource_explorer.private_publish import resolve_private_owner
 
-    elements = enumerate_annotations(discovery, page_size=page_size, warn=out)
+    native: dict[str, dict] = {}
+    elements = enumerate_annotations(discovery, page_size=page_size, warn=out, native=native)
     plan = make_plan(elements, owner_of=lambda et, slug: resolve_private_owner(registry, et, slug))
     out("APPLY" if apply else "DRY RUN (nothing is written; --apply to write)")
-    print_report(plan, out=out)
+    print_report(plan, out=out, native=sorted(native.values(), key=lambda r: r["qualifiedName"]))
     log = jsonl_logger(log_path)
     mode = "apply" if apply else "dry-run"
+    for r in native.values():
+        log({"mode": mode, **r, "outcome": "egeria_native_at_risk"})
     for i in plan:
         if i.outcome != STAMP or not apply:
             log({"mode": mode, "guid": i.element.guid, "qualifiedName": i.element.qualified_name,
