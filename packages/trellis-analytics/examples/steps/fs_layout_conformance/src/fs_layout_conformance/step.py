@@ -18,6 +18,11 @@ Never a silent zero or a silent pass (the result's state is the library's four; 
 - a walk with no files: ``nothing_found``;
 - a walk past `MAX_ROWS` files: ``not_established``, "not measured · too many files to check here", with the count;
 - a chosen profile that cannot be loaded, or rows the recognizer cannot read: that is said, by name, as "unreadable".
+
+A chosen profile may be shipped or the user's own (the folder named by `TRELLIS_LAYOUT_USER_PROFILES`); both are loaded
+through `trellis_layout.recognizer.profile_sources`, the same module Resource Explorer's chooser lists them from. Each
+block carries the profile's origin and its configuration (`default_configuration`, the overlays in its chain,
+`config_sha256`), and the summary says "non-default configuration" for any block that is not the default.
 """
 from __future__ import annotations
 
@@ -121,21 +126,24 @@ def _rules(findings: list[dict]) -> tuple[list[dict], int]:
 
 def check_profile(profile_id: str, listing: Path, work: Path) -> dict:
     """One chosen profile over the path list: its block of the result. Never raises for a profile it cannot run."""
-    from trellis_layout.recognizer import conformance
-    from trellis_layout.recognizer.layout_profile import SHIPPED_DIR, ProfileError, load_profile
+    from trellis_layout.recognizer import conformance, profile_sources
+    from trellis_layout.recognizer.layout_profile import ProfileError
     from trellis_layout.recognizer.recognize import Recognizer
 
+    origin = profile_sources.origin_of(profile_id)
     try:
-        profile = load_profile(profile_id, SHIPPED_DIR)
+        profile = profile_sources.load(profile_id)
     except (ProfileError, OSError) as exc:
-        return {"profile_id": profile_id, "state": "unreadable", "reason": f"the profile could not be loaded: {str(exc)[:200]}"}
+        return {"profile_id": profile_id, **({"origin": origin} if origin else {}), "state": "unreadable",
+                "reason": f"the profile could not be loaded: {str(exc)[:200]}"}
     out = work / f"out-{profile_id}"
     try:
         classes = Recognizer(profile).run(listing, out)
     except (ValueError, ProfileError, OSError) as exc:
-        return {"profile_id": profile_id, "version": profile.version, "state": "unreadable",
+        return {"profile_id": profile_id, "version": profile.version, "origin": origin, "state": "unreadable",
                 "reason": f"the rows could not be read by the recognizer: {str(exc)[:200]}"}
-    block = {"profile_id": profile.profile_id, "version": profile.version}
+    block = {"profile_id": profile.profile_id, "version": profile.version, "origin": origin,
+             "configuration": _configuration(classes.get("configuration"))}
     if not (profile.allowed_only or profile.required or profile.content_checks):
         shares = classes.get("shares") or {}
         block.update({"declares_conformance": False, "state": "recognised_only",
@@ -157,10 +165,31 @@ def check_profile(profile_id: str, listing: Path, work: Path) -> dict:
     return block
 
 
+def _configuration(conf) -> dict | None:
+    """The part of the recognizer's configuration block a reader needs beside the result: is this the default, which
+    profiles in the chain are not shipped, what was changed, and the hash that tells two configurations apart."""
+    if not isinstance(conf, dict):
+        return None
+    return {"default_configuration": bool(conf.get("default_configuration")),
+            "chain": [f"{c.get('profile_id')} {c.get('version')}".strip() for c in conf.get("chain") or []],
+            "overlays": list(conf.get("overlays") or []),
+            "non_default_settings": list(conf.get("non_default_settings") or []),
+            "disabled_rules": list(conf.get("disabled_rules") or []),
+            "overridden_lists": list(conf.get("overridden_lists") or []),
+            "config_sha256": conf.get("config_sha256") or ""}
+
+
+def _non_default(b: dict) -> bool:
+    conf = b.get("configuration")
+    return isinstance(conf, dict) and not conf.get("default_configuration", True)
+
+
 def _summary(blocks: list[dict]) -> str:
     parts = []
     for b in blocks:
         pid = f"{b['profile_id']} {b.get('version', '')}".strip()
+        if _non_default(b):
+            pid += " (non-default configuration)"
         if b["state"] == "checked":
             parts.append(f"{pid}: {b['headline']}")
         elif b["state"] == "recognised_only":

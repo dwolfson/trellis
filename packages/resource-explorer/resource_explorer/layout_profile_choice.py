@@ -1,7 +1,9 @@
 """Which layout profiles a file system's owner chose, and the profile list they choose from (F1 step 2, stage A).
 
-**The list comes from `trellis_layout`** (its shipped profiles; a new shipped profile appears here with no change to
-Resource Explorer). Each carries its id, version, status, what it applies to, whether it declares conformance rules
+**The list comes from `trellis_layout`** (its shipped profiles, a new shipped profile appears here with no change to
+Resource Explorer; and the user's own profiles from the folder named by `TRELLIS_LAYOUT_USER_PROFILES`, through
+`trellis_layout.recognizer.profile_sources`, which the `fs_layout_conformance` step loads through too). Each entry says
+its origin (`shipped` or `user`); a user file that is not offered comes back with the reason, never dropped silently. Each carries its id, version, status, what it applies to, whether it declares conformance rules
 (only those can be scored; the rest only recognise) and one line of plain words (`configdata/layout_profile_words.yaml`,
 else a line derived from the profile itself: never blank, never invented).
 
@@ -10,7 +12,8 @@ else a line derived from the profile itself: never blank, never invented).
 so it never counts as scope. The effective set is each locator's latest event. No DDL.
 
 **Every save is validated here, against the list at the time of the save:** an unknown id (a composed `a,b` is unknown)
-refuses the whole save with the list, and nothing is stored. Nothing in this module calls Egeria.
+refuses the whole save with the list, and nothing is stored. A user profile is validated the same way: it is
+chosen by id, and it must load at the time of the save. Nothing in this module calls Egeria.
 """
 from __future__ import annotations
 
@@ -58,19 +61,28 @@ def words_for(profile) -> str:
     return f"applies to {profile.applies_to} · " + ("checks conformance" if declares_conformance(profile) else "recognises only")
 
 
-def available_profiles() -> list[dict]:
-    """Every shipped profile, by id."""
-    from trellis_layout.recognizer.layout_profile import SHIPPED_DIR, ProfileError, load_profile
+def _entry(origin: str, p) -> dict:
+    entry = {"id": p.profile_id, "version": p.version, "status": p.status, "applies_to": p.applies_to, "origin": origin,
+             "declares_conformance": declares_conformance(p), "words": words_for(p)}
+    if origin == "user":
+        entry["extends"] = list(p.extends)
+    return entry
 
-    out = []
-    for path in sorted(Path(SHIPPED_DIR).glob("*.yaml")):
-        try:
-            p = load_profile(path.stem, SHIPPED_DIR)
-        except (ProfileError, OSError):
-            continue          # a profile that does not load is not offered
-        out.append({"id": p.profile_id, "version": p.version, "status": p.status, "applies_to": p.applies_to,
-                    "declares_conformance": declares_conformance(p), "words": words_for(p)})
-    return out
+
+def catalog() -> dict:
+    """`{available, problems, user_dir}`: every profile that loads (shipped first, then the user's), the user files
+    that are not offered with the reason, and what the user-folder setting is (`unset`, `missing` or `ok`)."""
+    from trellis_layout.recognizer import profile_sources as ps
+
+    loaded, problems = ps.catalog()
+    return {"available": [_entry(origin, p) for origin, _pid, p in loaded],
+            "problems": [{"file": x.file, "reason": x.reason} for x in problems],
+            "user_dir": ps.user_dir_state()}
+
+
+def available_profiles() -> list[dict]:
+    """Every profile that can be chosen, by id: the shipped ones, then the user's."""
+    return catalog()["available"]
 
 
 def chosen(registry, slug: str) -> list[str]:
@@ -88,8 +100,8 @@ def last_change(registry, slug: str) -> str:
 
 
 def check(profile_ids) -> list[str]:
-    """`profile_ids` as a clean list (duplicates folded, order kept), or ChoiceRefused. Validated against the shipped
-    list as it is now."""
+    """`profile_ids` as a clean list (duplicates folded, order kept), or ChoiceRefused. Validated against the list as it
+    is now (shipped and user profiles that load)."""
     if not isinstance(profile_ids, list) or not all(isinstance(i, str) for i in profile_ids):
         raise ChoiceRefused("profile_ids must be a list of profile id strings")
     ids = list(dict.fromkeys(i.strip() for i in profile_ids))

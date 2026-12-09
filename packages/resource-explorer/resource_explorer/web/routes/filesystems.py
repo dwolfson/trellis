@@ -1512,20 +1512,28 @@ class LayoutProfilesBody(BaseModel):
 
 @router.get("/{slug}/layout-profiles")
 def get_filesystem_layout_profiles(slug: str) -> dict:
-    """The profiles available (from trellis-layout) and the ones chosen for this file system. RE's own rows: no Egeria call."""
+    """The profiles available (shipped, and the user's own from `TRELLIS_LAYOUT_USER_PROFILES`) and the ones chosen for
+    this file system. `problems` lists the user files that are not offered, with the reason; `user_dir` says whether the
+    folder is set; `unavailable` lists chosen ids that no longer load (a removed or broken user profile), so the card can
+    say so and let the owner clear them. RE's own rows: no Egeria call."""
     from resource_explorer import layout_profile_choice as lpc
 
     registry = ProjectRegistry()
     if not registry.filesystem_exists(slug):
         raise HTTPException(status_code=404, detail=f"FileSystem '{slug}' not found.")
-    return {"slug": slug, "chosen": lpc.chosen(registry, slug), "available": lpc.available_profiles(),
+    cat = lpc.catalog()
+    chosen = lpc.chosen(registry, slug)
+    known = {p["id"] for p in cat["available"]}
+    return {"slug": slug, "chosen": chosen, "available": cat["available"], "problems": cat["problems"],
+            "user_dir": cat["user_dir"], "unavailable": [i for i in chosen if i not in known],
             "changed_at": lpc.last_change(registry, slug)}
 
 
 @router.put("/{slug}/layout-profiles")
 def put_filesystem_layout_profiles(slug: str, body: LayoutProfilesBody, request: Request) -> dict:
     """Replace the chosen set (an empty list clears it). Signed out is 401, then an unknown file system 404, then no write
-    permission 403, then the ids are validated against the shipped list as it is now: an unknown id (or a composed one) is
+    permission 403, then the ids are validated against the list as it is now (shipped, and the user's own profiles that
+    load): an unknown id (or a composed one) is
     a 400 that lists every available id, and nothing is stored. Nothing leaves Resource Explorer."""
     from resource_explorer import layout_profile_choice as lpc
     from resource_explorer.web.routes.catalogue_scope import _require_author

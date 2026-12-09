@@ -1,6 +1,7 @@
 /* The "Layout profiles" section of a file system's Survey card (F1 step 2, stage B).
  *
- * What it shows, from RE's own rows only: the layout profiles the owner can choose (GET /layout-profiles), the choice
+ * What it shows, from RE's own rows only: the layout profiles the owner can choose (GET /layout-profiles: the shipped
+ * ones and the user's own, from the folder named by TRELLIS_LAYOUT_USER_PROFILES), the choice
  * saved for this file system, and the stored result of the `fs_layout_conformance` step (the card's `view.derived`).
  * Nothing here calls Egeria, opens a file or publishes: the step reads the names and sizes on the newest walk's
  * per-file rows, and its example paths stay in Resource Explorer.
@@ -44,6 +45,22 @@ export const LAYOUT_WORDS = {
   cappedNote: 'the walk was capped, so this is the walked part only',
   more: (n) => `and ${n} more`,
   moreGroups: (n) => `and ${n} more finding group${n === 1 ? '' : 's'} not shown`,
+  yours: 'your profile',
+  extendsWords: (ids) => `extends ${ids.join(', ')}`,
+  userDir: {
+    unset: (env) => `Only shipped profiles are listed. To add your own, put them in a folder and name it in ${env}.`,
+    missing: (env, dir) => `Your profiles folder (${env}=${dir}) does not exist, so only shipped profiles are listed.`,
+    ok: (env, dir) => `Your own profiles are read from ${dir} (${env}).`,
+  },
+  problemsHead: (n) => `${n} file${n === 1 ? '' : 's'} in your profiles folder ${n === 1 ? 'is' : 'are'} not offered:`,
+  unavailable: 'chosen, but no longer available: its file is gone or no longer loads. Clear it and save.',
+  nonDefault: 'non-default configuration',
+  nonDefaultHelp: 'This profile, or one it extends, is not shipped, or changes a shipped setting. Only the shipped default configuration has been checked against held-out examples.',
+  configLine: (c) => [c.overlays && c.overlays.length ? `not shipped: ${c.overlays.join(', ')}` : '',
+    c.non_default_settings && c.non_default_settings.length ? `settings changed: ${c.non_default_settings.join(', ')}` : '',
+    c.disabled_rules && c.disabled_rules.length ? `rules disabled: ${c.disabled_rules.join(', ')}` : '',
+    c.overridden_lists && c.overridden_lists.length ? `lists overridden: ${c.overridden_lists.join(', ')}` : '',
+    c.config_sha256 ? `config ${String(c.config_sha256).slice(0, 12)}` : ''].filter(Boolean).join(' · '),
 };
 
 const num = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US') : '–');
@@ -106,18 +123,51 @@ export function layoutRows(data, step) {
 function profileListHtml(data, draft, signedIn) {
   const W = LAYOUT_WORDS;
   const full = draft.size >= LAYOUT_PROFILE_CAP;
+  const gone = (data.unavailable || []).map((id) => {
+    const on = draft.has(id);
+    return `<li class="flex flex-wrap items-baseline gap-x-s2 py-[1px] text-caveat" data-fs-layout-profile-row="${esc(id)}" data-fs-layout-unavailable>
+      <label class="flex cursor-pointer flex-wrap items-baseline gap-x-s2">
+        <input type="checkbox" data-fs-layout-pick="${esc(id)}"${on ? ' checked' : ''}${!signedIn || !on ? ' disabled' : ''}>
+        <span class="text-ink">${esc(id)}</span>
+        <span class="text-state-warn">${esc(W.unavailable)}</span>
+      </label></li>`;
+  }).join('');
   const rows = (data.available || []).map((p) => {
     const on = draft.has(p.id);
     const off = !signedIn || (!on && full);
     return `<li class="flex flex-wrap items-baseline gap-x-s2 py-[1px] text-caveat" data-fs-layout-profile-row="${esc(p.id)}">
       <label class="flex cursor-pointer flex-wrap items-baseline gap-x-s2">
         <input type="checkbox" data-fs-layout-pick="${esc(p.id)}"${on ? ' checked' : ''}${off ? ' disabled' : ''}>
-        <span class="text-ink">${esc(p.id)}${p.version ? ` ${esc(p.version)}` : ''}</span>
-        <span class="text-ink-muted">${esc(p.words || '')}</span>
+        <span class="text-ink">${esc(p.id)}${p.version ? ` ${esc(p.version)}` : ''}</span>${
+  p.origin === 'user' ? ` <span class="rounded-sm border border-accent px-1 text-provenance text-accent-ink" data-fs-layout-origin="user">${esc(W.yours)}</span>` : ''}
+        <span class="text-ink-muted">${esc(p.words || '')}${p.origin === 'user' && (p.extends || []).length ? ` · ${esc(W.extendsWords(p.extends))}` : ''}</span>
         <span class="text-provenance text-ink-muted" data-fs-layout-mark="${p.declares_conformance ? 'scored' : 'recognises'}">${esc(p.declares_conformance ? W.scored : W.recogniseOnly)}</span>
       </label></li>`;
   }).join('');
-  return `<ul class="m-0 mt-s2 list-none p-0" data-fs-layout-list>${rows}</ul>`;
+  return `<ul class="m-0 mt-s2 list-none p-0" data-fs-layout-list>${gone}${rows}</ul>`;
+}
+
+/** Where the user's own profiles come from, and the files there that are not offered (each with its reason). */
+export function userProfilesHtml(data) {
+  const W = LAYOUT_WORDS;
+  const u = (data && data.user_dir) || null;
+  if (!u) return '';
+  const line = u.state === 'ok' ? W.userDir.ok(u.env, u.dir) : u.state === 'missing' ? W.userDir.missing(u.env, u.dir) : W.userDir.unset(u.env);
+  const problems = (data.problems || []);
+  const list = problems.length
+    ? `<div class="mt-[2px] text-provenance text-state-warn" data-fs-layout-problems>${esc(W.problemsHead(problems.length))}
+      <ul class="m-0 ml-s3 list-none p-0">${problems.map((x) => `<li data-fs-layout-problem="${esc(x.file)}"><span class="text-ink">${esc(x.file)}</span> · ${esc(x.reason)}</li>`).join('')}</ul></div>`
+    : '';
+  return `<div class="mt-s2 text-provenance ${u.state === 'missing' ? 'text-state-warn' : 'text-ink-muted'}" data-fs-layout-user-dir="${esc(u.state)}">${esc(line)}</div>${list}`;
+}
+
+/** A block's configuration line: "non-default configuration" and what makes it so, or nothing for the default. */
+function configHtml(b) {
+  const W = LAYOUT_WORDS;
+  const c = b.configuration;
+  if (!c || c.default_configuration) return '';
+  return `<div class="ml-s3 text-provenance" data-fs-layout-config="non-default" title="${esc(W.nonDefaultHelp)}">
+    <span class="text-state-warn">${esc(W.nonDefault)}</span>${W.configLine(c) ? ` <span class="text-ink-muted">· ${esc(W.configLine(c))}</span>` : ''}</div>`;
 }
 
 const ruleHtml = (r) => `<div class="ml-s3" data-fs-layout-rule="${esc(r.rule_id)}">
@@ -126,12 +176,12 @@ const ruleHtml = (r) => `<div class="ml-s3" data-fs-layout-rule="${esc(r.rule_id
 
 function blockHtml(b) {
   const W = LAYOUT_WORDS;
-  const head = `<span class="font-medium text-ink">${esc(b.profile_id)}${b.version ? ` ${esc(b.version)}` : ''}</span>`;
+  const head = `<span class="font-medium text-ink">${esc(b.profile_id)}${b.version ? ` ${esc(b.version)}` : ''}</span>${b.origin === 'user' ? ` <span class="text-provenance text-accent-ink" data-fs-layout-origin="user">(${esc(W.yours)})</span>` : ''}`;
   if (b.state === 'checked') {
     const rules = (b.rules || []).map(ruleHtml).join('');
     const stats = `checked ${num(b.checked)} · conformant ${num(b.conformant)} · findings ${num(b.findings_total)}`;
     return `<div data-fs-layout-block="${esc(b.profile_id)}" data-fs-layout-state="checked" class="mt-s2">
-      ${head} · <span data-fs-layout-headline>${esc(b.headline || '')}</span>
+      ${head} · <span data-fs-layout-headline>${esc(b.headline || '')}</span>${configHtml(b)}
       <div class="ml-s3 text-provenance text-ink-muted">${esc(stats)}${b.not_checked_files ? ` · ${num(b.not_checked_files)} files this profile does not check` : ''}</div>
       ${rules}${b.rules_more ? `<div class="ml-s3 text-provenance text-ink-muted">${esc(W.moreGroups(b.rules_more))}</div>` : ''}
       <div class="ml-s3 text-provenance text-ink-muted">content fields ${esc(b.content_fields || W.contentNote)}</div></div>`;
@@ -139,7 +189,7 @@ function blockHtml(b) {
   if (b.state === 'recognised_only') {
     const r = b.recognition || {};
     return `<div data-fs-layout-block="${esc(b.profile_id)}" data-fs-layout-state="recognised_only" class="mt-s2">
-      ${head} · ${esc(W.recognisedOnly)}
+      ${head} · ${esc(W.recognisedOnly)}${configHtml(b)}
       <div class="ml-s3 text-provenance text-ink-muted">${esc(`${num(r.files)} files · classified ${pct(r.classified_share)} · hidden ${pct(r.hidden_share)} · unclassified ${pct(r.unclassified_share)}`)}</div></div>`;
   }
   return `<div data-fs-layout-block="${esc(b.profile_id)}" data-fs-layout-state="unreadable" class="mt-s2">
@@ -195,6 +245,7 @@ export function layoutBodyHtml(ui) {
   return `<div data-fs-layout>${basis}
     <div class="mt-s2 text-caveat text-ink">${esc(W.choose(LAYOUT_PROFILE_CAP))}</div>
     ${profileListHtml(data, draft, signedIn)}
+    ${userProfilesHtml(data)}
     <div class="mt-s2 flex flex-wrap items-baseline gap-s2">
       <span data-fs-layout-status class="text-caveat text-ink-muted">${esc(status)}</span>
       ${btn('layout-save', busy === 'layout-save' ? W.saving : W.save, saveOn, W.saveHelp)}
@@ -213,7 +264,8 @@ export function wireLayoutPicks(host, { data, draft, signedIn, step, walkKept })
   const picks = [...host.querySelectorAll('[data-fs-layout-pick]')];
   const refresh = () => {
     const full = draft.size >= LAYOUT_PROFILE_CAP;
-    picks.forEach((p) => { p.disabled = !signedIn || (!draft.has(p.dataset.fsLayoutPick) && full); });
+    const gone = new Set(data.unavailable || []);
+    picks.forEach((p) => { const id = p.dataset.fsLayoutPick; p.disabled = !signedIn || (!draft.has(id) && (full || gone.has(id))); });
     const dirty = layoutDirty(data, draft);
     const saved = (data.chosen || []).length;
     const status = host.querySelector('[data-fs-layout-status]');
