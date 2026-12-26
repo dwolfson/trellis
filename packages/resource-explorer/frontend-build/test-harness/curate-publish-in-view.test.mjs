@@ -88,19 +88,85 @@ test('an archived schema is named in the bar, and Re-include there confirms exac
   assert.deepEqual(commits(ctx)[0].body.confirm_reinclude, [{ node: 'schema', name: 'archive', archived_guid: 'bbbb-1' }]);
 });
 
-test('collapsed: the bar offers the check, reads nothing by itself, and opens the section', async () => {
-  const ctx = await open(PREVIEW());
-  const fold = q(ctx, '[data-scope-collapse]');
-  q(ctx, '[data-scope-commit]').innerHTML = '';
-  fold.click();
+const closed = async (ctx) => { q(ctx, '[data-scope-collapse]').click(); await wait(20); };
+const press = (ctx, detail) => top(ctx).dispatchEvent(new ctx.window.MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+
+for (const [what, prepare] of [['with its panel already drawn', () => {}], ['with no panel drawn', (ctx) => { q(ctx, '[data-scope-commit]').innerHTML = ''; }]]) {
+  test(`closed ${what}: the bar only offers the check, and pressing it never publishes`, async () => {
+    const ctx = await open(PREVIEW());
+    await closed(ctx);
+    prepare(ctx);
+    await wait(20);
+    assert.equal(line(ctx), 'What Publish would do has not been checked yet');
+    assert.equal(flat(top(ctx)), 'Check what Publish would do');
+    assert.equal(top(ctx).disabled, false);
+    assert.equal(q(ctx, '[data-publish-bar-jump]').hidden, true, 'nothing on screen to go to');
+    press(ctx, 1);
+    assert.equal(q(ctx, '[data-scope-body]').hidden, false);
+    await until('the panel is on screen', () => q(ctx, '[data-scope-commit-panel]') && flat(top(ctx)) === 'Publish · 1 schema');
+    assert.equal(commits(ctx).length, 0);
+  });
+
+  test(`closed ${what}: a double-click, or Enter held down, opens and does not publish; a later press does`, async () => {
+    const { setPublishBarHoldMs } = await import('/static/next/stages/curate-scope.js');
+    setPublishBarHoldMs(200);
+    const ctx = await open(PREVIEW());               // the check is read once here, so the panel is drawn at once below
+    const reads = calls(ctx.server, 'GET', '/commit-preview').length;
+    await closed(ctx);
+    prepare(ctx);
+    press(ctx, 1);
+    await until('the panel is drawn', () => q(ctx, '[data-scope-commit-panel]'));
+    await wait(10);
+    assert.equal(calls(ctx.server, 'GET', '/commit-preview').length, reads, 'the check already read is used');
+    assert.equal(top(ctx).disabled, true, 'Publish is off just after opening');
+    press(ctx, 2);
+    press(ctx, 0);
+    await wait(30);
+    assert.equal(commits(ctx).length, 0);
+    await until('Publish comes on', () => !top(ctx).disabled);
+    press(ctx, 2);
+    assert.equal(commits(ctx).length, 0, 'the second click of a double-click never publishes');
+    press(ctx, 1);
+    await until('one commit is sent', () => commits(ctx).length === 1);
+    setPublishBarHoldMs(900);
+  });
+}
+
+test('while a choice is being saved, Publish and Re-include are off above and below, and come back', async () => {
+  const ctx = await open(PREVIEW({ needs_confirmation: [ARCHIVED] }));
+  const below = () => q(ctx, '[data-scope-commit-btn]');
+  let release; ctx.server.holdPut = new Promise((r) => { release = r; });
+  ctx.document.querySelector('[data-scope-act="set"][data-scope-schema="archive"]').click();
   await wait(20);
-  assert.equal(flat(top(ctx)), 'Check what Publish would do');
-  assert.equal(top(ctx).disabled, false);
+  assert.equal(line(ctx), 'saving your choice…');
+  for (const b of [below(), top(ctx), q(ctx, '[data-scope-reinclude-btn]'), q(ctx, '[data-publish-bar-reinclude-btn]')]) assert.equal(b.disabled, true);
+  press(ctx, 1); below().click();
+  await wait(20);
   assert.equal(commits(ctx).length, 0);
-  top(ctx).click();
-  await until('the panel is drawn again', () => q(ctx, '[data-scope-commit-panel]') && line(ctx) === 'Ready to publish');
-  assert.equal(q(ctx, '[data-scope-body]').hidden, false);
-  assert.equal(commits(ctx).length, 0, 'opening is not publishing');
+  release();
+  await until('ready again, on a new check', () => !top(ctx).disabled && line(ctx) === 'Ready to publish');
+  assert.equal(q(ctx, '[data-publish-bar-reinclude-btn]').disabled, false);
+});
+
+test('a choice that could not be saved gives Publish back', async () => {
+  const ctx = await open(PREVIEW());
+  ctx.server.failPut = 'no';
+  ctx.document.querySelector('[data-scope-act="set"][data-scope-schema="archive"]').click();
+  await until('the row says it was not saved', () => q(ctx, '[data-scope-not-saved]'));
+  await until('Publish is on again', () => !top(ctx).disabled && line(ctx) === 'Ready to publish');
+  assert.equal(q(ctx, '[data-scope-commit-btn]').disabled, false);
+  assert.equal(q(ctx, '[data-scope-commit-held]'), null);
+});
+
+test('an archived database stops Publish, and the bar says that, not that it is left out', async () => {
+  const db = { node: 'database', name: 'adventureworks', archived_guid: 'cccc-2', words: 'archived · 2026-10-09', text: 'the database: archived in Egeria' };
+  const ctx = await open(PREVIEW({ can_commit: false, blockers: ['the database is archived · 2026-10-09 · confirm Re-include'], needs_confirmation: [db] }));
+  assert.equal(top(ctx).disabled, true);
+  const row = q(ctx, '[data-publish-bar-archived]');
+  assert.match(flat(row), /^The database is archived in Egeria, so Publish is off until you re-include it\./);
+  row.querySelector('button').click();
+  await until('one commit is sent', () => commits(ctx).length === 1);
+  assert.deepEqual(commits(ctx)[0].body.confirm_reinclude, [{ node: 'database', name: 'adventureworks', archived_guid: 'cccc-2' }]);
 });
 
 test('a preview that could not be read leaves Publish off and says so', async () => {
